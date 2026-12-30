@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 import contextvars
+import datetime
 import enum
 from typing import Any
 from typing import Callable
@@ -125,6 +126,83 @@ async def test_echoed_enum_argument_is_sent_back_as_its_value() -> None:
 
   assert event is not None
   assert event.get_function_responses()[0].response == {'unit': 'celsius'}
+
+
+@pytest.mark.parametrize(
+    ('function_result', 'expected_response'),
+    [
+        (datetime.date(2026, 3, 1), {'result': '2026-03-01'}),
+        (
+            {
+                'start': datetime.datetime(
+                    2026, 3, 1, 9, 30, tzinfo=datetime.timezone.utc
+                ),
+                'open_hours': (datetime.time(9), datetime.time(17, 30)),
+                'reminders': [datetime.timedelta(hours=1, minutes=30)],
+            },
+            {
+                'start': '2026-03-01T09:30:00+00:00',
+                'open_hours': ('09:00:00', '17:30:00'),
+                'reminders': ['PT1H30M'],
+            },
+        ),
+        (
+            {'free_by_day': {datetime.date(2026, 3, 1): 4}},
+            {'free_by_day': {'2026-03-01': 4}},
+        ),
+        (
+            enum.Enum(
+                'Holiday', {'NEW_YEAR': datetime.date(2027, 1, 1)}
+            ).NEW_YEAR,
+            {'result': '2027-01-01'},
+        ),
+    ],
+)
+def test_build_function_response_content_sends_iso_8601_dates_and_times(
+    function_result: object, expected_response: dict[str, Any]
+) -> None:
+  tool = BaseTool(name='my_tool', description='desc')
+  content = _tool_caller.build_function_response_content(
+      tool=tool,
+      function_result=function_result,
+      function_call_id='call-123',
+  )
+  assert content.parts is not None
+  fr = content.parts[0].function_response
+  assert fr is not None
+  assert fr.response == expected_response
+
+
+@pytest.mark.asyncio
+async def test_echoed_date_and_time_arguments_are_sent_back_as_iso_8601() -> (
+    None
+):
+  def book(
+      day: datetime.date,
+      opens: datetime.time,
+      start: datetime.datetime,
+      length: datetime.timedelta,
+  ) -> dict[str, Any]:
+    return {'day': day, 'opens': opens, 'start': start, 'length': length}
+
+  args = {
+      'day': '2026-03-01',
+      'opens': '09:00:00',
+      'start': '2026-03-01T09:30:00-03:00',
+      'length': 'PT1H30M',
+  }
+  invocation_context = await testing_utils.create_invocation_context(
+      LlmAgent(name='test_agent')
+  )
+
+  event = await functions.handle_function_call_list_async(
+      invocation_context,
+      [types.FunctionCall(name='book', id='call-1', args=args)],
+      {'book': FunctionTool(book)},
+  )
+
+  assert event is not None
+  assert event.get_function_responses()[0].response == args
 
 
 @pytest.mark.asyncio

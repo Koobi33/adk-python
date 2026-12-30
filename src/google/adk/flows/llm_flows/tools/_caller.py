@@ -23,6 +23,7 @@ from collections.abc import Awaitable
 import contextvars
 import copy
 import dataclasses
+import datetime
 import enum
 import json
 import logging
@@ -33,6 +34,7 @@ from typing import TYPE_CHECKING
 
 from google.adk.tools.computer_use.computer_use_tool import ComputerUseTool
 from google.genai import types
+from pydantic_core import to_jsonable_python
 
 from . import _error_handler as _tool_error_handler
 from ....agents._callback_metadata import CallbackType
@@ -269,19 +271,25 @@ def _extract_multimodal_parts(
   return remaining or {}, parts
 
 
-def _unwrap_enums(value: object) -> object:
-  """Returns a copy with Enum members in dicts, lists and tuples as values."""
+def _encode_scalars(value: object) -> object:
+  """Returns a copy with Enum members as values, dates and times as ISO 8601.
+
+  Dicts, lists and tuples are descended into. A tool may return an argument it
+  was given, which the model sent as a string.
+  """
   if isinstance(value, enum.Enum):
-    return value.value
+    return _encode_scalars(value.value)
+  if isinstance(value, (datetime.date, datetime.time)):
+    # Pydantic raises on pandas.NaT, isoformat() does not.
+    return value.isoformat()
+  if isinstance(value, datetime.timedelta):
+    return to_jsonable_python(value)
   if isinstance(value, dict):
-    return {
-        (k.value if isinstance(k, enum.Enum) else k): _unwrap_enums(v)
-        for k, v in value.items()
-    }
+    return {_encode_scalars(k): _encode_scalars(v) for k, v in value.items()}
   if isinstance(value, list):
-    return [_unwrap_enums(item) for item in value]
+    return [_encode_scalars(item) for item in value]
   if isinstance(value, tuple):
-    return tuple(_unwrap_enums(item) for item in value)
+    return tuple(_encode_scalars(item) for item in value)
   return value
 
 
@@ -314,7 +322,7 @@ def build_function_response_content(
 
   part_function_response = types.Part.from_function_response(
       name=tool.name,
-      response=cast(dict[str, Any], _unwrap_enums(function_result)),
+      response=cast(dict[str, Any], _encode_scalars(function_result)),
       parts=function_response_parts,
   )
   function_response = part_function_response.function_response
