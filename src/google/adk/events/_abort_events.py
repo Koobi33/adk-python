@@ -38,6 +38,8 @@ from collections.abc import Sequence
 from google.genai import types
 
 from ..platform import time as platform_time
+from ..utils._function_call_names import REQUEST_CONFIRMATION_FUNCTION_CALL_NAME
+from ..utils._function_call_names import REQUEST_EUC_FUNCTION_CALL_NAME
 from .event import Event
 
 _INVOCATION_ABORTED = 'INVOCATION_ABORTED'
@@ -85,9 +87,15 @@ def build_abort_events(
   and returned first. Each remaining dangling function call gets a synthetic
   error response carrying the author, branch and isolation scope of the event
   that issued it, so the response pairs with its call in the issuing agent's
-  own view. Calls sharing those three values are grouped into one event. If
-  nothing is dangling, a single content-less abort event authored by the root
-  agent is returned after any kept events instead.
+  own view. Calls sharing those three values are grouped into one event, with
+  confirmation and credential requests in an event of their own: request
+  building drops every event that answers one, together with its other
+  responses. If nothing is dangling, a single content-less abort event authored
+  by the root agent is returned after any kept events instead.
+
+  The placeholder response of a call that asked for a confirmation or a
+  credential counts only until the user replies. The reply runs the call again,
+  so the call is then dangling until its actual response is recorded.
 
   Long-running calls (including confirmation and credential requests) are
   sealed too: the invocation that issued them is gone, so they are not left
@@ -121,6 +129,10 @@ def build_abort_events(
   answered_call_ids: set[str] = set()
   settled_answered_call_ids: set[str] = set()
   for event in invocation_events:
+    if event.author == 'user' and event.get_function_responses():
+      # The reply runs the calls that waited for it: their placeholder responses
+      # no longer answer them.
+      answered_call_ids &= settled_answered_call_ids
     for fc in event.get_function_calls():
       if fc.id:
         call_event_by_id[fc.id] = event
@@ -176,7 +188,7 @@ def build_abort_events(
     settled_answered_call_ids.update(response_ids)
 
   grouped_calls: dict[
-      tuple[str, str | None, str | None], list[types.FunctionCall]
+      tuple[str, str | None, str | None, bool], list[types.FunctionCall]
   ] = collections.defaultdict(list)
   kept_open = False
   for event in invocation_events:
@@ -190,6 +202,11 @@ def build_abort_events(
           event.author,
           event.branch or normalized_root_branch,
           event.isolation_scope,
+          fc.name
+          in (
+              REQUEST_CONFIRMATION_FUNCTION_CALL_NAME,
+              REQUEST_EUC_FUNCTION_CALL_NAME,
+          ),
       )
       grouped_calls[key].append(fc)
 
@@ -228,5 +245,10 @@ def build_abort_events(
           error_code=_INVOCATION_ABORTED,
           error_message=_ABORT_MESSAGE,
       )
-      for (author, call_branch, isolation_scope), calls in grouped_calls.items()
+      for (
+          author,
+          call_branch,
+          isolation_scope,
+          _,
+      ), calls in grouped_calls.items()
   ]

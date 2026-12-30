@@ -482,3 +482,92 @@ def test_invalid_or_superseded_kept_events_are_skipped(case: str):
       else ["call_1", "call_2", "call_3"]
   )
   assert _response_ids(result) == [expected]
+
+
+def _user_reply(request_id: str) -> Event:
+  event = _fr_event(request_id)
+  event.author = "user"
+  return event
+
+
+@pytest.mark.parametrize(
+    "later_events, keep_open, expected_abort_ids",
+    [
+        (
+            [
+                Event(
+                    invocation_id=_INVOCATION_ID,
+                    author="user",
+                    content=types.UserContent("Any news?"),
+                ),
+                _fr_event("call_0"),
+            ],
+            frozenset(),
+            [["req_1", "req_2"]],
+        ),
+        (
+            [_user_reply("req_1")],
+            frozenset(),
+            [["call_1", "call_2"], ["req_2"]],
+        ),
+        ([_user_reply("req_1")], frozenset({"call_2", "req_2"}), [["call_1"]]),
+        (
+            [_user_reply("req_1"), _fr_event("call_1"), _user_reply("req_2")],
+            frozenset(),
+            [["call_2"]],
+        ),
+    ],
+    ids=["no_reply", "one_reply", "waiting_call_kept_open", "second_reply"],
+)
+@pytest.mark.parametrize(
+    "request_name, placeholder_actions",
+    [
+        (
+            "adk_request_confirmation",
+            EventActions(
+                requested_tool_confirmations={
+                    "call_1": ToolConfirmation(),
+                    "call_2": ToolConfirmation(),
+                }
+            ),
+        ),
+        (
+            "adk_request_credential",
+            EventActions(
+                requested_auth_configs={
+                    call_id: {
+                        "authScheme": {"type": "http", "scheme": "bearer"}
+                    }
+                    for call_id in ("call_1", "call_2")
+                }
+            ),
+        ),
+    ],
+    ids=["confirmation", "credential"],
+)
+def test_placeholder_response_counts_until_the_user_replies(
+    request_name: str,
+    placeholder_actions: EventActions,
+    later_events: list[Event],
+    keep_open: frozenset[str],
+    expected_abort_ids: list[list[str]],
+):
+  """After the reply, a call is dangling until its actual response is recorded."""
+  request_event = _fc_event("agent", "req_1", "req_2")
+  for fc in request_event.get_function_calls():
+    fc.name = request_name
+
+  result = build_abort_events(
+      [
+          _fc_event("agent", "call_1", "call_2"),
+          request_event,
+          _kept_event("call_1", "call_2", actions=placeholder_actions),
+          *later_events,
+      ],
+      invocation_id=_INVOCATION_ID,
+      root_agent_name="root_agent",
+      branch=None,
+      keep_open=keep_open,
+  )
+
+  assert _response_ids(result) == expected_abort_ids

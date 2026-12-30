@@ -7456,6 +7456,127 @@ async def test_run_async_aborted_then_resumed_does_not_replay_tool():
   assert responses == [{"error": "Invocation was aborted by client."}]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "needs, use_abort_signal, amounts",
+    [
+        ("confirmation", True, [5]),
+        ("confirmation", False, [5]),
+        ("confirmation", True, [5, 7]),
+        ("credential", True, [5]),
+        ("credential", False, [5]),
+    ],
+    ids=[
+        "confirmation-abort_signal",
+        "confirmation-task_cancel",
+        "one_of_two_confirmed-abort_signal",
+        "credential-abort_signal",
+        "credential-task_cancel",
+    ],
+)
+async def test_run_async_aborted_after_user_reply_does_not_replay_tool(
+    needs: str, use_abort_signal: bool, amounts: list[int]
+):
+  """A tool cut off after the user's approval or login is sealed, not re-run."""
+  auth_config = AuthConfig(
+      auth_scheme=APIKey(**{"in": APIKeyIn.header, "name": "X-Api-Key"}),
+      credential_key="api_key",
+  )
+  started = asyncio.Event()
+  paid = []
+
+  async def pay(amount: int, tool_context: ToolContext) -> dict[str, Any]:
+    """Pays an amount."""
+    if needs == "credential" and not tool_context.get_auth_response(
+        auth_config
+    ):
+      tool_context.request_credential(auth_config)
+      return {"status": "pending_auth"}
+    paid.append(amount)
+    started.set()
+    await asyncio.sleep(5.0)
+    return {"paid": amount}
+
+  agent = LlmAgent(
+      name="payer",
+      model=testing_utils.MockModel.create(
+          responses=[
+              [
+                  types.Part.from_function_call(name="pay", args={"amount": a})
+                  for a in amounts
+              ],
+              "Recovered",
+          ]
+      ),
+      tools=[FunctionTool(pay, require_confirmation=needs == "confirmation")],
+  )
+  runner = _abort_runner(agent, resumable=True)
+
+  events, _ = await _run_turn(runner, "s", "Pay")
+  request = next(
+      fc
+      for e in events
+      for fc in e.get_function_calls()
+      if fc.name == f"adk_request_{needs}"
+  )
+  reply = {"confirmed": True}
+  if needs == "credential":
+    reply = AuthConfig(
+        auth_scheme=auth_config.auth_scheme,
+        credential_key=auth_config.credential_key,
+        exchanged_auth_credential=AuthCredential(
+            auth_type=AuthCredentialTypes.API_KEY, api_key="secret"
+        ),
+    ).model_dump(exclude_none=True, by_alias=True)
+  abort_signal = asyncio.Event()
+
+  async def _reply():
+    async for _ in runner.run_async(
+        user_id=TEST_USER_ID,
+        session_id="s",
+        new_message=types.Content(
+            role="user",
+            parts=[
+                types.Part(
+                    function_response=types.FunctionResponse(
+                        id=request.id, name=request.name, response=reply
+                    )
+                )
+            ],
+        ),
+        abort_signal=abort_signal,
+    ):
+      pass
+
+  task = asyncio.create_task(_reply())
+  await started.wait()
+  if use_abort_signal:
+    abort_signal.set()
+  else:
+    task.cancel()
+  await asyncio.wait([task])
+
+  resumed = [
+      event
+      async for event in runner.run_async(
+          user_id=TEST_USER_ID,
+          session_id="s",
+          invocation_id=events[0].invocation_id,
+      )
+  ]
+
+  assert paid == [5]
+  assert _texts([e.content for e in resumed]) == ["Recovered"]
+  responses = [
+      p.function_response.response
+      for c in agent.model.requests[-1].contents
+      for p in c.parts or []
+      if p.function_response
+  ]
+  aborted = {"error": "Invocation was aborted by client."}
+  assert responses == [aborted] * len(amounts)
+
+
 async def test_run_async_routes_user_function_response_to_subagent_when_not_resumable():
   """User FunctionResponse routes to sub-agent without resumability."""
 
