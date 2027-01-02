@@ -193,8 +193,8 @@ class FunctionTool(BaseTool):
       require_confirmation: Whether this tool requires confirmation. A boolean or
         a callable that takes the function's arguments and returns a boolean. If
         the callable returns True, the tool will require confirmation from the
-        user. The callable gets Enum arguments as the values the model sent,
-        not as members, unless FUNCTION_TOOL_ARG_VALIDATION is on.
+        user. The callable gets Enum, date and time arguments as the values the
+        model sent, unless FUNCTION_TOOL_ARG_VALIDATION is on.
     """
     self._spec = CallableSpec(func)
     name = _function_tool_declarations.get_callable_name(func)
@@ -511,6 +511,13 @@ class FunctionTool(BaseTool):
 
     if validation_errors:
       return self._build_validation_error_response(validation_errors)
+
+    if self._spec.has_signature:
+      preprocessed_args = _schema_utils.parse_iso_8601_args(
+          preprocessed_args,
+          self._spec.signature,
+          self._spec.get_best_effort_type_hints(),
+      )
 
     args_to_call = self._prepare_invocation_args(
         preprocessed_args, tool_context

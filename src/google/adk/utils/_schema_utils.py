@@ -927,9 +927,7 @@ def preprocess_args(
   Converts dictionary values to Pydantic model instances where the function
   signature expects a BaseModel subclass, an Optional or list of one, raw
   values to the member where it expects an Enum, Optional[Enum] or
-  list[Enum], ISO 8601 strings to the value where it expects a datetime, date,
-  time or timedelta, and integral floats to int where it expects int or
-  list[int].
+  list[Enum], and integral floats to int where it expects int or list[int].
 
   Args:
     args: The incoming argument dictionary to preprocess.
@@ -939,7 +937,7 @@ def preprocess_args(
 
   Returns:
     A copy of args with applicable values converted to Pydantic model
-    instances, Enum members, dates and times, or ints.
+    instances, Enum members, or ints.
   """
   converted_args = args.copy()
   if signature is None:
@@ -1007,25 +1005,6 @@ def preprocess_args(
               )
             else:
               converted_args[param_name] = member
-          continue
-
-        # The declaration describes these types as ISO 8601 strings, so the
-        # model sends a string back. Parse it into the declared type. Only the
-        # scalar and Optional forms are parsed; a list of them is left as is.
-        if target_type in _ISO_8601_TYPES:
-          if isinstance(args[param_name], str):
-            try:
-              converted_args[param_name] = TypeAdapter(
-                  target_type
-              ).validate_python(args[param_name])
-            except Exception as e:
-              logger.warning(
-                  "Failed to convert argument '%s' to %s: %s; passing it"
-                  " through unchanged.",
-                  param_name,
-                  target_type.__name__,
-                  e,
-              )
           continue
 
         # Some session stores persist call args as a proto `Struct`, whose
@@ -1145,6 +1124,41 @@ def preprocess_args(
             converted_args[param_name] = converted_list
 
   return converted_args
+
+
+def parse_iso_8601_args(
+    args: dict[str, Any],
+    signature: inspect.Signature,
+    type_hints: dict[str, Any],
+) -> dict[str, Any]:
+  """Parses ISO 8601 strings into the declared datetime, date, time or timedelta.
+
+  The declaration describes these types as ISO 8601 strings, so the model sends
+  a string back. Only the scalar and Optional forms are parsed; a list of them
+  is left as is.
+
+  This is not part of preprocess_args because only the tool function gets the
+  parsed values. A callable require_confirmation gets the strings.
+  """
+  parsed_args = args.copy()
+  for name, param in signature.parameters.items():
+    target_type = _strip_annotated(type_hints.get(name, param.annotation))
+    if get_origin(target_type) in (Union, UnionType):
+      non_none_types = [t for t in get_args(target_type) if t is not type(None)]
+      if len(non_none_types) == 1:
+        target_type = _strip_annotated(non_none_types[0])
+    if target_type in _ISO_8601_TYPES and isinstance(args.get(name), str):
+      try:
+        parsed_args[name] = TypeAdapter(target_type).validate_python(args[name])
+      except Exception as e:
+        logger.warning(
+            "Failed to convert argument '%s' to %s: %s; passing it through"
+            " unchanged.",
+            name,
+            target_type.__name__,
+            e,
+        )
+  return parsed_args
 
 
 def top_level_input_keys(fields: Mapping[str, FieldInfo]) -> set[str]:

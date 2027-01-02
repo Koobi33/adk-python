@@ -2010,6 +2010,50 @@ async def test_require_confirmation_callable_receives_raw_enum_values(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "expected_type, sent, parsed",
+    [
+        (datetime.date, "2027-01-01", datetime.date(2027, 1, 1)),
+        (Optional[datetime.date], "2027-01-01", datetime.date(2027, 1, 1)),
+        (datetime.time, "09:30", datetime.time(9, 30)),
+        (datetime.datetime, "2027-01-01", datetime.datetime(2027, 1, 1)),
+        (datetime.timedelta, "PT90M", datetime.timedelta(minutes=90)),
+        (
+            datetime.date,
+            datetime.date(2027, 1, 1),
+            datetime.date(2027, 1, 1),
+        ),
+    ],
+    ids=["date", "optional_date", "time", "datetime", "timedelta", "not_text"],
+)
+async def test_require_confirmation_callable_receives_dates_as_sent(
+    expected_type, sent, parsed
+):
+  """A callable require_confirmation gets dates and times as the model sent them.
+
+  A predicate written against the text (`day in {"2027-01-01"}`) must pause the
+  call; only the tool function gets the parsed value.
+  """
+
+  def book(when: expected_type):
+    return {"when": when}
+
+  tool = FunctionTool(book, require_confirmation=lambda when: when in {sent})
+  tool_context = _confirmation_tool_context()
+
+  result = await tool.run_async(args={"when": sent}, tool_context=tool_context)
+
+  assert result == {
+      "error": "This tool call requires confirmation, please approve or reject."
+  }
+
+  tool_context.tool_confirmation = ToolConfirmation(confirmed=True)
+  result = await tool.run_async(args={"when": sent}, tool_context=tool_context)
+
+  assert result == {"when": parsed}
+
+
+@pytest.mark.asyncio
 async def test_check_require_confirmation_callable_receives_raw_enum_value(
     mock_tool_context,
 ):

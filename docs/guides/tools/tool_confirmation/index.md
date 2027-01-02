@@ -163,9 +163,11 @@ alongside the toolset's other options.
 You can also pass a callable that decides for each call, which lets you approve
 small requests automatically and gate large ones. On `FunctionTool`, ADK calls
 it with the same keyword arguments that your function is about to receive,
-including the `Context` when your function declares one. The callable can be a
-regular function or an `async` one. In the following example, the predicate has
-the same parameters as the function it guards:
+including the `Context` when your function declares one. Enum, date and time
+parameters are the exception: the callable gets the value that the model sent,
+such as `"delete"` or `"2027-01-01"`. The callable can be a regular function or
+an `async` one. In the following example, the predicate has the same parameters
+as the function it guards:
 
 ```python
 from google.adk import Context
